@@ -651,6 +651,15 @@ async def new_chat(service: Optional[str] = Query(None)):
     try:
         await _route_service(service)
         await engine.new_chat()
+        # /browser/account never waits for the lock, so during an automation loop
+        # (lock held almost continuously) it had no value to serve but 'busy'.
+        # Refresh the cache here, while we already hold the lock.
+        if _account_cache['data'] is None or time.monotonic() - _account_cache['ts'] > 60:
+            try:
+                _account_cache['data'] = await engine.get_account_info()
+                _account_cache['ts'] = time.monotonic()
+            except Exception as e:
+                logger.warning('new_chat account refresh failed: %s', e)
         return {'status': 'success'}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

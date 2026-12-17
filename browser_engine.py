@@ -358,81 +358,25 @@ class BrowserEngine:
 
         logger.info('start_registration: opening browser on %s (dir=%s)', next_profile, user_data_dir)
 
-        # Look for official Google Chrome installation to bypass Google's automation bot checks
-        chrome_exe = None
-        local_app_data = os.environ.get('LOCALAPPDATA', '')
-        paths_to_check = [
-            os.path.join(local_app_data, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-            r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-            r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'
-        ]
-        for p in paths_to_check:
-            if os.path.exists(p):
-                chrome_exe = p
-                break
-
+        # Log in with the same bundled Chromium the engine runs on. Google (2026-12)
+        # binds a session to the browser that signed in; a login made in real
+        # Chrome was revoked within minutes once Chromium used the profile.
         self._reg_playwright = await async_playwright().start()
-
-        if chrome_exe:
-            logger.info('start_registration: found real Chrome at %s, launching via CDP', chrome_exe)
-            try:
-                import socket
-                import asyncio
-
-                cmd = [
-                    chrome_exe,
-                    '--remote-debugging-port=9222',
-                    f'--user-data-dir={user_data_dir}',
-                    f'--profile-directory={next_profile}',
-                    '--no-first-run',
-                    '--no-default-browser-check',
-                    '--disable-blink-features=AutomationControlled',
-                    '--test-type',
-                    '--no-sandbox'
-                ]
-                self._reg_chrome_proc = subprocess.Popen(cmd)
-
-                # Wait for port 9222 to open
-                port_ready = False
-                for _ in range(20):
-                    try:
-                        with socket.create_connection(('127.0.0.1', 9222), timeout=0.5):
-                            port_ready = True
-                            break
-                    except OSError:
-                        await asyncio.sleep(0.5)
-
-                if not port_ready:
-                    raise Exception('Timeout waiting for Chrome CDP port 9222')
-
-                self._reg_browser = await self._reg_playwright.chromium.connect_over_cdp('http://localhost:9222')
-                self._reg_context = self._reg_browser.contexts[0] if self._reg_browser.contexts else await self._reg_browser.new_context()
-                logger.info('start_registration: successfully connected to Chrome over CDP')
-            except Exception as e:
-                logger.warning('start_registration: failed to launch real Chrome over CDP (%s), falling back to bundled Chromium', e)
-                # Ensure subprocess is cleaned up on failure before fallback
-                if hasattr(self, '_reg_chrome_proc') and self._reg_chrome_proc:
-                    try:
-                        self._reg_chrome_proc.terminate()
-                    except Exception:
-                        pass
-                    self._reg_chrome_proc = None
-                chrome_exe = None
-
-        if not chrome_exe:
-            # Fallback to bundled Chromium
-            self._reg_context = await self._reg_playwright.chromium.launch_persistent_context(
-                user_data_dir=user_data_dir,
-                headless=False,
-                ignore_default_args=['--enable-automation', '--use-mock-keychain'],
-                args=[
-                    f'--profile-directory={next_profile}',
-                    '--disable-blink-features=AutomationControlled',
-                    '--no-sandbox',
-                ],
-                ignore_https_errors=True,
-                bypass_csp=True,
-            )
+        self._reg_context = await self._reg_playwright.chromium.launch_persistent_context(
+            user_data_dir=user_data_dir,
+            headless=False,
+            ignore_default_args=['--enable-automation', '--use-mock-keychain'],
+            args=[
+                f'--profile-directory={next_profile}',
+                '--disable-blink-features=AutomationControlled',
+                '--no-sandbox',
+            ],
+            ignore_https_errors=True,
+            bypass_csp=True,
+        )
+        # Bundled Chromium opens on about:blank; land on the sign-in page instead.
+        page = self._reg_context.pages[0] if self._reg_context.pages else await self._reg_context.new_page()
+        await page.goto('https://accounts.google.com/ServiceLogin?continue=https://gemini.google.com/app')
 
         if self._reg_context:
             self._reg_context.on("close", lambda ctx: self._on_reg_context_close())

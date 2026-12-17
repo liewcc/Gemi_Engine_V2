@@ -300,7 +300,7 @@ class GeminiSequences(ProviderAdapter):
 
         try:
             sel = ('button[data-test-id="cancel-button"], '
-                   'button[aria-label="close attachment"]')
+                   'button[aria-label="close attachment" i], button[aria-label="remove attachment" i]')
             removed = 0
             # New-style chips ignore trusted pointer clicks (overlay swallows
             # them) but respond to synthetic JS clicks — inverse of the upload
@@ -555,7 +555,7 @@ class GeminiSequences(ProviderAdapter):
                     // Metadata for reset detection
                     const editor = document.querySelector('.ql-editor');
                     const inputEmpty = !editor || !editor.innerText.trim();
-                    const attachmentCount = document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment"]').length;
+                    const attachmentCount = document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label="remove attachment" i]').length;
 
                     // No conversation history visible - Gemini was reset or is a fresh session.
                     if (responses.length === 0) {
@@ -1029,6 +1029,87 @@ class GeminiSequences(ProviderAdapter):
             pass
         return False
 
+    # ── 2026-12 redesign: "Upload and tools" is now one gem-menu ──────────────
+    # Upload items are gem-menu-item[role=menuitem]; tools are
+    # gem-menu-item[role=menuitemcheckbox] carrying aria-checked. "More uploads"
+    # and "More tools" expand inline, accordion-style (opening one collapses the other).
+    _GEM_LABELS_JS = """() => [...document.querySelectorAll('gem-menu-item')]
+        .filter(e => e.offsetWidth)
+        .map(e => [(e.innerText || '').trim().split('\\n')[0], e.getAttribute('role'),
+                   e.getAttribute('aria-checked')])"""
+
+    async def _gem_menu_open(self) -> bool:
+        """Open the Upload-and-tools gem-menu. False if this UI has no gem-menu."""
+        page = self._e._page
+        if await page.locator('gem-menu-item:visible').count():
+            return True
+        for sel in ('button[aria-label="Upload and tools"]', 'button.toolbox-drawer-button'):
+            loc = page.locator(sel).first
+            try:
+                if await loc.is_visible(timeout=1500):
+                    await loc.click(timeout=3000)
+                    await page.locator('gem-menu-item:visible').first.wait_for(timeout=4000)
+                    return True
+            except Exception:
+                continue
+        return False
+
+    async def _gem_menu_labels(self) -> list:
+        return await self._e._page.evaluate(self._GEM_LABELS_JS)
+
+    async def _gem_menu_click(self, label: str) -> bool:
+        """JS-click the visible gem-menu-item whose first line equals label."""
+        return await self._e._page.evaluate("""(name) => {
+            const it = [...document.querySelectorAll('gem-menu-item')].find(e => e.offsetWidth
+                && (e.innerText || '').trim().split('\\n')[0].toLowerCase() === name.toLowerCase());
+            if (!it) return false;
+            it.click();
+            return true;
+        }""", label)
+
+    async def _gem_menu_scan(self):
+        """(main_tools, sub_tools, ai_base, upload_base) from the gem-menu, or None."""
+        if not await self._gem_menu_open():
+            return None
+        base = await self._gem_menu_labels()
+        main = [l for l, _, _ in base]
+        sub = {}
+        for group in ("More uploads", "More tools"):
+            if group in main and await self._gem_menu_click(group):
+                await asyncio.sleep(1.2)
+                now = [l for l, _, _ in await self._gem_menu_labels()]
+                sub[group] = [l for l in now if l not in main]
+        ai_base = [l for l, role, _ in base if role == 'menuitemcheckbox']
+        upload_base = [l for l, role, _ in base
+                       if role == 'menuitem' and not l.startswith('More ')]
+        await self._e._page.keyboard.press("Escape")
+        await asyncio.sleep(0.3)
+        return main, sub, ai_base, upload_base
+
+    async def _gem_menu_select_tool(self, name: str):
+        """Select a tool in the gem-menu. True/False, or None if no gem-menu."""
+        if not await self._gem_menu_open():
+            return None
+        found = None
+        for group in (None, "More tools", "More uploads"):
+            if group and await self._gem_menu_click(group):
+                await asyncio.sleep(1.2)
+            for l, role, checked in await self._gem_menu_labels():
+                if l.lower() == name.lower():
+                    found = (role, checked)
+                    break
+            if found:
+                break
+        ok = False
+        if found:
+            # A tool is a checkbox: clicking an already-checked one turns it OFF.
+            ok = True if found[1] == 'true' else await self._gem_menu_click(name)
+            await asyncio.sleep(1.0)
+        if await self._e._page.locator('gem-menu-item:visible').count():
+            await self._e._page.keyboard.press("Escape")
+            await asyncio.sleep(0.3)
+        return ok
+
     async def apply_settings(self, model=None, tool=None, sub_tool=None, thinking_level=None):
         """Applies model, thinking level, and/or tool to the Gemini UI."""
         model_name = model
@@ -1164,7 +1245,12 @@ class GeminiSequences(ProviderAdapter):
                 await asyncio.sleep(1.0)
 
             # 3. Apply Tool
+            gem_ok = None
             if tool_name:
+                gem_ok = await self._gem_menu_select_tool(tool_name)
+                if gem_ok is not None:
+                    applied.append(f"tool={'ok' if gem_ok else 'not found'}")
+            if tool_name and gem_ok is None:
                 logger.debug(f"Applying tool: {tool_name}")
                 # Open Tools drawer
                 opened_drawer = False
@@ -1481,6 +1567,12 @@ class GeminiSequences(ProviderAdapter):
                 except Exception as exc:
                     logger.debug(f"More-tools sub-scan failed: {exc}")
 
+            await self._e._page.keyboard.press("Escape")
+            await asyncio.sleep(0.3)
+            gem = await self._gem_menu_scan()
+            if gem:
+                main_tools, sub_tools, ai_base, upload_base = gem
+
             results["main_tools"]   = main_tools
             results["sub_tools"]    = sub_tools
             # legacy aliases
@@ -1644,6 +1736,16 @@ class GeminiSequences(ProviderAdapter):
             except Exception as e:
                 logger.debug(f"Failed to calculate aHash: {e}")
                 return None
+
+        def _is_low_res(path):
+            # ponytail: was "file < 1.5MB", a proxy for full resolution that broke when
+            # Gemini (2026-12) started serving ~1MP originals at ~0.9MB. Pixels are the
+            # real criterion; previews/placeholders are well under 1000px on the long side.
+            try:
+                with Image.open(path) as im:
+                    return max(im.size) < 1000
+            except Exception:
+                return True
 
         dl_count = 0
         saved_paths = []
@@ -1839,6 +1941,37 @@ class GeminiSequences(ProviderAdapter):
                 # ── STEP 4: Wait for Download button if not yet visible ──
                 dl_btn_found = dialog_diag.get("dlBtnFound", False)
 
+                # 2026-12 redesign: the lightbox is an image editor whose Download
+                # lives in its "More options" menu, rendered in an overlay outside
+                # mat-dialog-container. Open it with a trusted click.
+                menu_dl = '.cdk-overlay-pane button:has(mat-icon[fonticon="download"]):visible'
+                if not dl_btn_found:
+                    try:
+                        # The image click may or may not open the editor dialog; when it
+                        # does not, the image's own overflow button has the same menu.
+                        more = self._e._page.locator(
+                            'mat-dialog-container button[aria-label="More options"]').first
+                        # is_visible() never waits; the dialog can open a beat late,
+                        # covering the image's own button, so really wait for it.
+                        try:
+                            await more.wait_for(state="visible", timeout=4000)
+                        except Exception:
+                            more = (await img.evaluate_handle(
+                                """el => el.closest('single-image')
+                                         ?.querySelector('button[aria-label="More options"]')""")
+                                    ).as_element()
+                        if more:
+                            try:
+                                await more.click(timeout=3000, force=True)
+                                await self._e._page.locator(menu_dl).first.wait_for(timeout=2000)
+                            except Exception:
+                                # Proven live: a plain JS click opens this menu.
+                                await more.evaluate('b => b.click()')
+                                await self._e._page.locator(menu_dl).first.wait_for(timeout=4000)
+                            dl_btn_found = True
+                    except Exception as exc:
+                        logger.info(f"download: More-options menu path failed: {exc}")
+
                 if not dl_btn_found:
                     # Poll for the button (dialog might still be animating)
                     for _wait in range(12):  # 12 * 0.5s = 6s max
@@ -1926,8 +2059,8 @@ class GeminiSequences(ProviderAdapter):
 
                         # Size validation: file must be >= 1.5MB, else the dialog hi-res img wasn't ready.
                         file_sz = os.path.getsize(save_path)
-                        if file_sz < 1536 * 1024:
-                            logger.info(f"discarded {save_name}: canvas result {file_sz/1024:.0f}KB < 1.5MB (low-res placeholder)")
+                        if _is_low_res(save_path):
+                            logger.info(f"discarded {save_name}: canvas result is low-res (long side < 1000px, {file_sz/1024:.0f}KB)")
                             try:
                                 os.remove(save_path)
                             except Exception as rm_err:
@@ -1976,7 +2109,8 @@ class GeminiSequences(ProviderAdapter):
                                 # Gemini renamed this label "Download full-sized" -> "full size";
                                 # substring match survives both and future wording drift.
                                 'mat-dialog-container button[aria-label*="Download full" i], '
-                                '.cdk-overlay-container .cdk-overlay-pane button[aria-label*="Download full" i]'
+                                '.cdk-overlay-container .cdk-overlay-pane button[aria-label*="Download full" i], '
+                                '.cdk-overlay-pane button:has(mat-icon[fonticon="download"]):visible'
                             ).first.click(timeout=5000)
                         except Exception as primary_click_err:
                             logger.debug(f"DL-DIAG: Primary download-button click failed ({primary_click_err}), resolving via handle...")
@@ -2029,8 +2163,8 @@ class GeminiSequences(ProviderAdapter):
 
                 # Size validation: saved file must be >= 1.5MB
                 file_sz = os.path.getsize(save_path)
-                if file_sz < 1536 * 1024:
-                    logger.info(f"discarded {save_name}: downloaded {file_sz/1024:.0f}KB < 1.5MB")
+                if _is_low_res(save_path):
+                    logger.info(f"discarded {save_name}: downloaded image is low-res (long side < 1000px, {file_sz/1024:.0f}KB)")
                     try:
                         os.remove(save_path)
                     except Exception:
@@ -2446,7 +2580,9 @@ class GeminiSequences(ProviderAdapter):
                         account_id = match_email.group(1)
                     elif match_name:
                         account_id = match_name.group(1)
-                    else:
+                    elif ':' in aria_label:
+                        # A bare "Google Account" label (2026-12 Gemini redesign) carries
+                        # no identity: keep the cached profile email instead.
                         account_id = aria_label.split(':')[-1].strip()
             except Exception:
                 pass
@@ -2569,7 +2705,7 @@ class GeminiSequences(ProviderAdapter):
         """Return list of display filenames currently shown in the attachment strip."""
         # ponytail: new-style image chips are nameless — their "close attachment" label parses to the placeholder name "attachment", so stem-skip only misfires for local files literally named attachment.*
         raw_labels = await self._e._page.evaluate('''() => {
-            const buttons = Array.from(document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment"]'));
+            const buttons = Array.from(document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label="remove attachment" i]'));
             return buttons.map(btn => btn.getAttribute('aria-label') || '').filter(l => l.length > 0);
         }''')
         filenames = []
@@ -2652,7 +2788,10 @@ class GeminiSequences(ProviderAdapter):
             return true;
         }'''
 
-        item_selectors = ('[data-test-id="local-images-files-uploader-icon"]',)
+        # 2026-12 redesign: the live menu is gem-menu > gem-menu-item ("Upload files");
+        # the old mat-action-list buttons still mount but Playwright sees them hidden.
+        item_selectors = ('gem-menu-item:has-text("Upload files")',
+                          '[data-test-id="local-images-files-uploader-icon"]')
         # Scoped to real menu items: the old fallback scanned every span on the page
         # and happily "clicked" the composer's own label, masking a menu that had
         # never opened.
@@ -2672,7 +2811,7 @@ class GeminiSequences(ProviderAdapter):
             """True if the drawer is already showing items."""
             try:
                 return await self._e._page.locator(
-                    'mat-action-list button[role="menuitem"]').first.is_visible(timeout=1000)
+                    'gem-menu [role="menuitem"]:visible, mat-action-list button[role="menuitem"]:visible').first.is_visible(timeout=1000)
             except Exception:
                 return False
 
@@ -2705,7 +2844,7 @@ class GeminiSequences(ProviderAdapter):
                     # discover_capabilities enumerates) and name that failure.
                     try:
                         await self._e._page.locator(
-                            'mat-action-list button[role="menuitem"]'
+                            'gem-menu [role="menuitem"]:visible, mat-action-list button[role="menuitem"]:visible'
                         ).first.wait_for(state="visible", timeout=6000)
                     except Exception:
                         raise Exception("upload menu did not open")
@@ -2720,6 +2859,11 @@ class GeminiSequences(ProviderAdapter):
 
                     if not await _click(item_selectors, pick_local_js):
                         raise Exception("local-upload menu item not found")
+
+                    # The first upload on a profile shows a "Creating content from
+                    # images and files" consent dialog; the chooser only opens after
+                    # Agree, so dismiss it inside the expect_file_chooser window.
+                    await self.dismiss_agreement_popups()
 
                     chooser = await fc_info.value
                     await chooser.set_files(path)
@@ -2811,6 +2955,7 @@ class GeminiSequences(ProviderAdapter):
         idle_start: float | None = None
         last_gen_time: float | None = None
         last_logged = ''
+        reset_since = None
 
         iterations = max(1, timeout // 2)
         for _ in range(iterations):
@@ -2909,7 +3054,7 @@ class GeminiSequences(ProviderAdapter):
                 const top = allR.filter(el => !allR.some(p => p !== el && p.contains(el)));
                 if (!top.length) return { status: "reset", text: "",
                     inputEmpty: !(document.querySelector(".ql-editor") || {innerText:""}).innerText.trim(),
-                    attachmentCount: document.querySelectorAll("button[data-test-id=\\"cancel-button\\"], button[aria-label=\\"close attachment\\"]").length };
+                    attachmentCount: document.querySelectorAll("button[data-test-id=\\"cancel-button\\"], button[aria-label=\\"close attachment\\" i], button[aria-label=\\"remove attachment\\" i]").length };
 
                 const last = top[top.length - 1];
                 const imgEl = last.querySelector(
@@ -2962,7 +3107,14 @@ class GeminiSequences(ProviderAdapter):
             elif status == 'reset':
                 if has_started:
                     return {'status': 'error', 'message': 'Gemini page reset unexpectedly during generation.'}
-                return {'status': 'reset', 'message': 'Gemini reset before generation started.'}
+                # The redesigned UI shows its own loader (luma-veil-loader) for a few
+                # seconds before any model-response mounts, which looked exactly like a
+                # reset. Only a no-response state that persists is a real reset.
+                reset_since = reset_since or now
+                if now - reset_since > 20.0:
+                    return {'status': 'reset', 'message': 'Gemini reset before generation started.'}
+            if status != 'reset':
+                reset_since = None
 
             await asyncio.sleep(2)
 
