@@ -15,6 +15,7 @@ class GeminiDOM:
             ".ql-editor",
             "textarea[aria-label='Enter a prompt for Gemini']",
             "textarea[aria-label='Enter a prompt here']",
+            "div[role='textbox'][contenteditable='true'][data-lexical-editor='true']",
         ]
 
     # ── Submit / Stop / Redo ───────────────────────────────────────────────────
@@ -74,7 +75,7 @@ class GeminiDOM:
         return f'button[data-test-id="cancel-button"][aria-label*="{file_name}"]'
 
     def cancel_upload_buttons(self) -> str:
-        return 'button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label="remove attachment" i]'
+        return 'button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label^="remove " i]'
 
     # ── Response Detection ─────────────────────────────────────────────────────
 

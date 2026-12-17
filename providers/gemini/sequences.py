@@ -117,6 +117,8 @@ class GeminiSequences(ProviderAdapter):
             "div.ql-editor[contenteditable='true']",
             "textarea[aria-label='Enter a prompt for Gemini']",
             "textarea[aria-label='Enter a prompt here']",
+            # 2026-12 variant front-end: a Lexical editor ("Describe your image" etc.).
+            "div[role='textbox'][contenteditable='true'][data-lexical-editor='true']",
             # NOTE: "[contenteditable='true']" removed — too broad, causes Playwright
             # strict=True violation when multiple contenteditable elements exist (e.g.
             # after a popup is dismissed and Gemini re-renders its UI).
@@ -300,7 +302,7 @@ class GeminiSequences(ProviderAdapter):
 
         try:
             sel = ('button[data-test-id="cancel-button"], '
-                   'button[aria-label="close attachment" i], button[aria-label="remove attachment" i]')
+                   'button[aria-label="close attachment" i], button[aria-label^="remove " i]')
             removed = 0
             # New-style chips ignore trusted pointer clicks (overlay swallows
             # them) but respond to synthetic JS clicks — inverse of the upload
@@ -331,11 +333,11 @@ class GeminiSequences(ProviderAdapter):
 
         # Get the src of the last image on the page before we submit or monitor
         self._e._last_seen_src = await self._e._page.evaluate('''() => {
-            const allResps = Array.from(document.querySelectorAll('model-response, structured-content-container.model-response-text, message-content'));
+            const allResps = Array.from(document.querySelectorAll('section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content'));
             const responses = allResps.filter(el => !allResps.some(parent => parent !== el && parent.contains(el)));
             if (responses.length === 0) return null;
             const lastResp = responses[responses.length - 1];
-            const img = lastResp.querySelector('single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]');
+            const img = lastResp.querySelector('[data-testid=image-media-container] img, single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]');
             return img ? img.src : null;
         }''')
         logger.debug(f"Success monitor: last seen image src = {self._e._last_seen_src[:60] if self._e._last_seen_src else 'None'}")
@@ -433,6 +435,7 @@ class GeminiSequences(ProviderAdapter):
                 // In the new UI (2026-05), icons may use the "lumi-symbols" namespace
                 // and may use stop_circle instead of plain stop.
                 const stopIcon =
+                    document.querySelector('button[aria-label="Stop response"]') ||
                     document.querySelector('mat-icon[data-mat-icon-name="stop"]') ||
                     document.querySelector('mat-icon[fonticon="stop"]') ||
                     document.querySelector('mat-icon[data-mat-icon-name="stop_circle"]') ||
@@ -482,7 +485,7 @@ class GeminiSequences(ProviderAdapter):
                         }
                     } else {
                         // Extract regular streaming generation text
-                        let allResps = Array.from(document.querySelectorAll('model-response, structured-content-container.model-response-text, message-content'));
+                        let allResps = Array.from(document.querySelectorAll('section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content'));
                         const responses = allResps.filter(el => !allResps.some(parent => parent !== el && parent.contains(el)));
                         const lastResp = responses.length > 0 ? responses[responses.length - 1] : null;
                         if (lastResp) {
@@ -549,13 +552,13 @@ class GeminiSequences(ProviderAdapter):
                 )) || (!isGenerating && !sendButtonExists);
 
                 if (sendReady) {
-                    let allResps = Array.from(document.querySelectorAll('model-response, structured-content-container.model-response-text, message-content'));
+                    let allResps = Array.from(document.querySelectorAll('section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content'));
                     const responses = allResps.filter(el => !allResps.some(parent => parent !== el && parent.contains(el)));
 
                     // Metadata for reset detection
                     const editor = document.querySelector('.ql-editor');
                     const inputEmpty = !editor || !editor.innerText.trim();
-                    const attachmentCount = document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label="remove attachment" i]').length;
+                    const attachmentCount = document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label^="remove " i]').length;
 
                     // No conversation history visible - Gemini was reset or is a fresh session.
                     if (responses.length === 0) {
@@ -568,7 +571,7 @@ class GeminiSequences(ProviderAdapter):
                     }
 
                     const lastResp = responses[responses.length - 1];
-                    const imgEl = lastResp.querySelector('single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]');
+                    const imgEl = lastResp.querySelector('[data-testid=image-media-container] img, single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]');
                     const hasImg = !!imgEl && imgEl.src && imgEl.src !== 'about:blank' && (!args.last_seen_src || imgEl.src !== args.last_seen_src);
 
                     // Filter out the 'XXX said' header portion
@@ -708,6 +711,7 @@ class GeminiSequences(ProviderAdapter):
                 return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
             };
             const stopIcon =
+                document.querySelector('button[aria-label="Stop response"]') ||
                 document.querySelector('mat-icon[data-mat-icon-name="stop"]') ||
                 document.querySelector('mat-icon[fonticon="stop"]') ||
                 document.querySelector('mat-icon[data-mat-icon-name="stop_circle"]') ||
@@ -838,7 +842,7 @@ class GeminiSequences(ProviderAdapter):
         logger.debug("Attempting to stop response via 'stop' icon...")
 
         stopped = await self._e._page.evaluate('''() => {
-            const stopIcon = document.querySelector('mat-icon[data-mat-icon-name="stop"]');
+            const stopIcon = document.querySelector('button[aria-label="Stop response"]') || document.querySelector('mat-icon[data-mat-icon-name="stop"]');
             if (stopIcon) {
                 const btn = stopIcon.closest('button');
                 if (btn) {
@@ -1033,22 +1037,31 @@ class GeminiSequences(ProviderAdapter):
     # Upload items are gem-menu-item[role=menuitem]; tools are
     # gem-menu-item[role=menuitemcheckbox] carrying aria-checked. "More uploads"
     # and "More tools" expand inline, accordion-style (opening one collapses the other).
-    _GEM_LABELS_JS = """() => [...document.querySelectorAll('gem-menu-item')]
-        .filter(e => e.offsetWidth)
-        .map(e => [(e.innerText || '').trim().split('\\n')[0], e.getAttribute('role'),
-                   e.getAttribute('aria-checked')])"""
+    # Shared JS: visible menu items of either front-end, and their label (the first
+    # text line that is not a Material icon ligature such as "attach_file").
+    _GEM_ITEMS_JS = """const items = () => [...document.querySelectorAll(
+            'gem-menu-item, [role=menuitem], [role=menuitemcheckbox]')]
+        .filter(e => e.checkVisibility({visibilityProperty: true, opacityProperty: true})
+                     && !e.parentElement.closest('[role=menuitem], [role=menuitemcheckbox]'));
+    const label = e => ((e.innerText || '').split('\\n').map(t => t.trim())
+        .filter(t => t && !/^[a-z0-9_]+$/.test(t))[0] || '');
+    const norm = t => t.toLowerCase().replace(/s$/, '');"""
+    _GEM_LABELS_JS = ("() => { " + _GEM_ITEMS_JS + """
+        return items().map(e => [label(e), e.getAttribute('role'), e.getAttribute('aria-checked')]); }""")
 
     async def _gem_menu_open(self) -> bool:
         """Open the Upload-and-tools gem-menu. False if this UI has no gem-menu."""
         page = self._e._page
-        if await page.locator('gem-menu-item:visible').count():
+        if await page.locator('gem-menu-item:visible, [role="menuitemcheckbox"]:visible').count():
             return True
-        for sel in ('button[aria-label="Upload and tools"]', 'button.toolbox-drawer-button'):
+        for sel in ('button[aria-label="Upload and tools"]', 'button.toolbox-drawer-button',
+                    'button[aria-label*="input menu" i]'):
             loc = page.locator(sel).first
             try:
                 if await loc.is_visible(timeout=1500):
                     await loc.click(timeout=3000)
-                    await page.locator('gem-menu-item:visible').first.wait_for(timeout=4000)
+                    await page.locator('gem-menu-item:visible, [role="menuitemcheckbox"]:visible'
+                                       ).first.wait_for(timeout=4000)
                     return True
             except Exception:
                 continue
@@ -1059,9 +1072,8 @@ class GeminiSequences(ProviderAdapter):
 
     async def _gem_menu_click(self, label: str) -> bool:
         """JS-click the visible gem-menu-item whose first line equals label."""
-        return await self._e._page.evaluate("""(name) => {
-            const it = [...document.querySelectorAll('gem-menu-item')].find(e => e.offsetWidth
-                && (e.innerText || '').trim().split('\\n')[0].toLowerCase() === name.toLowerCase());
+        return await self._e._page.evaluate("(name) => { " + self._GEM_ITEMS_JS + """
+            const it = items().find(e => norm(label(e)) === norm(name));
             if (!it) return false;
             it.click();
             return true;
@@ -1087,26 +1099,49 @@ class GeminiSequences(ProviderAdapter):
         return main, sub, ai_base, upload_base
 
     async def _gem_menu_select_tool(self, name: str):
-        """Select a tool in the gem-menu. True/False, or None if no gem-menu."""
+        """Select a tool in the tools menu. True/False, or None if no such menu.
+
+        Proof of success is the composer's "Deselect <tool>" chip, which both live
+        front-ends show; a click's own verdict is not trusted (one variant renders
+        its menu late and swallows early clicks).
+        """
+        page = self._e._page
+        # Chip labels differ per front-end ("Deselect Images" / "Deselect Create
+        # images"); the tool name's last word, singular, matches both.
+        key = name.split()[-1].lower().rstrip('s').replace('"', '')
+        chip = page.locator(f'button[aria-label^="Deselect" i][aria-label*="{key}" i]:visible')
+        if await chip.count():
+            return True  # already active; clicking the item again would turn it off
         if not await self._gem_menu_open():
             return None
-        found = None
-        for group in (None, "More tools", "More uploads"):
-            if group and await self._gem_menu_click(group):
-                await asyncio.sleep(1.2)
-            for l, role, checked in await self._gem_menu_labels():
-                if l.lower() == name.lower():
-                    found = (role, checked)
-                    break
-            if found:
-                break
         ok = False
-        if found:
-            # A tool is a checkbox: clicking an already-checked one turns it OFF.
-            ok = True if found[1] == 'true' else await self._gem_menu_click(name)
-            await asyncio.sleep(1.0)
-        if await self._e._page.locator('gem-menu-item:visible').count():
-            await self._e._page.keyboard.press("Escape")
+        for _attempt in range(2):
+            if not await self._gem_menu_open():
+                break
+            for _ in range(10):  # the menu may render a beat after it opens
+                if await self._gem_menu_labels():
+                    break
+                await asyncio.sleep(0.5)
+            target = None
+            for group in (None, "More tools", "More uploads"):
+                if group and await self._gem_menu_click(group):
+                    await asyncio.sleep(1.2)
+                for l, role, checked in await self._gem_menu_labels():
+                    if l.lower().rstrip('s') == name.lower().rstrip('s'):
+                        target = (l, checked)
+                        break
+                if target:
+                    break
+            if not target:
+                break
+            if target[1] != 'true':
+                await self._gem_menu_click(target[0])
+            await asyncio.sleep(1.2)
+            if await chip.count() or target[1] == 'true':
+                ok = True
+                break
+        if await page.locator('gem-menu-item:visible, [role="menuitemcheckbox"]:visible').count():
+            await page.keyboard.press("Escape")
             await asyncio.sleep(0.3)
         return ok
 
@@ -1624,7 +1659,7 @@ class GeminiSequences(ProviderAdapter):
 
         # 1. Identify images in last response using top-level filtering (matches success monitor)
         last_resp_handle = await self._e._page.evaluate_handle('''() => {
-            const allResps = Array.from(document.querySelectorAll('model-response, structured-content-container.model-response-text, message-content'));
+            const allResps = Array.from(document.querySelectorAll('section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content'));
             const responses = allResps.filter(el => !allResps.some(parent => parent !== el && parent.contains(el)));
             return responses.length > 0 ? responses[responses.length - 1] : null;
         }''')
@@ -1635,7 +1670,7 @@ class GeminiSequences(ProviderAdapter):
         valid_imgs = []
         valid_img_srcs = []   # parallel to valid_imgs: normalized src for re-location in the loop
         for retry in range(20):  # 20 * 0.5s = 10s max
-            imgs = await last_response.query_selector_all('single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]')
+            imgs = await last_response.query_selector_all('[data-testid=image-media-container] img, single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]')
             if not imgs:
                 imgs = await last_response.query_selector_all('img')
             valid_imgs = []
@@ -1760,13 +1795,13 @@ class GeminiSequences(ProviderAdapter):
                     # Dynamically re-locate the image to avoid stale element (Element is not attached to the DOM)
                     try:
                         last_resp_handle = await self._e._page.evaluate_handle('''() => {
-                            const allResps = Array.from(document.querySelectorAll('model-response, structured-content-container.model-response-text, message-content'));
+                            const allResps = Array.from(document.querySelectorAll('section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content'));
                             const responses = allResps.filter(el => !allResps.some(parent => parent !== el && parent.contains(el)));
                             return responses.length > 0 ? responses[responses.length - 1] : null;
                         }''')
                         last_response = last_resp_handle.as_element()
                         if last_response:
-                            imgs = await last_response.query_selector_all('single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]')
+                            imgs = await last_response.query_selector_all('[data-testid=image-media-container] img, single-image img, img.generated-image, .generated-image img, .image-container img, img[alt*="generated" i], img[src^="blob:"]')
                             if not imgs:
                                 imgs = await last_response.query_selector_all('img')
                             # Re-locate the exact deduped image by matching its normalized src, NOT by raw
@@ -1944,7 +1979,8 @@ class GeminiSequences(ProviderAdapter):
                 # 2026-12 redesign: the lightbox is an image editor whose Download
                 # lives in its "More options" menu, rendered in an overlay outside
                 # mat-dialog-container. Open it with a trusted click.
-                menu_dl = '.cdk-overlay-pane button:has(mat-icon[fonticon="download"]):visible'
+                menu_dl = ('.cdk-overlay-pane button:has(mat-icon[fonticon="download"]):visible, '
+                           '[role="menuitem"]:has-text("Download"):visible')
                 if not dl_btn_found:
                     try:
                         # The image click may or may not open the editor dialog; when it
@@ -1957,7 +1993,7 @@ class GeminiSequences(ProviderAdapter):
                             await more.wait_for(state="visible", timeout=4000)
                         except Exception:
                             more = (await img.evaluate_handle(
-                                """el => el.closest('single-image')
+                                """el => el.closest('single-image, section[data-test-id=model-response]')
                                          ?.querySelector('button[aria-label="More options"]')""")
                                     ).as_element()
                         if more:
@@ -2110,7 +2146,8 @@ class GeminiSequences(ProviderAdapter):
                                 # substring match survives both and future wording drift.
                                 'mat-dialog-container button[aria-label*="Download full" i], '
                                 '.cdk-overlay-container .cdk-overlay-pane button[aria-label*="Download full" i], '
-                                '.cdk-overlay-pane button:has(mat-icon[fonticon="download"]):visible'
+                                '.cdk-overlay-pane button:has(mat-icon[fonticon="download"]):visible, '
+                                '[role="menuitem"]:has-text("Download"):visible'
                             ).first.click(timeout=5000)
                         except Exception as primary_click_err:
                             logger.debug(f"DL-DIAG: Primary download-button click failed ({primary_click_err}), resolving via handle...")
@@ -2705,7 +2742,7 @@ class GeminiSequences(ProviderAdapter):
         """Return list of display filenames currently shown in the attachment strip."""
         # ponytail: new-style image chips are nameless — their "close attachment" label parses to the placeholder name "attachment", so stem-skip only misfires for local files literally named attachment.*
         raw_labels = await self._e._page.evaluate('''() => {
-            const buttons = Array.from(document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label="remove attachment" i]'));
+            const buttons = Array.from(document.querySelectorAll('button[data-test-id="cancel-button"], button[aria-label="close attachment" i], button[aria-label^="remove " i]'));
             return buttons.map(btn => btn.getAttribute('aria-label') || '').filter(l => l.length > 0);
         }''')
         filenames = []
@@ -2790,7 +2827,10 @@ class GeminiSequences(ProviderAdapter):
 
         # 2026-12 redesign: the live menu is gem-menu > gem-menu-item ("Upload files");
         # the old mat-action-list buttons still mount but Playwright sees them hidden.
-        item_selectors = ('gem-menu-item:has-text("Upload files")',
+        # Two live front-ends (2026-12): gem-menu-item, and a variant whose items are
+        # plain div[role=menuitem] with the icon ligature in their text.
+        item_selectors = ('[role="menuitem"]:has-text("Upload files"):visible',
+                          'gem-menu-item:has-text("Upload files")',
                           '[data-test-id="local-images-files-uploader-icon"]')
         # Scoped to real menu items: the old fallback scanned every span on the page
         # and happily "clicked" the composer's own label, masking a menu that had
@@ -2811,7 +2851,7 @@ class GeminiSequences(ProviderAdapter):
             """True if the drawer is already showing items."""
             try:
                 return await self._e._page.locator(
-                    'gem-menu [role="menuitem"]:visible, mat-action-list button[role="menuitem"]:visible').first.is_visible(timeout=1000)
+                    '[role="menuitem"]:visible').first.is_visible(timeout=1000)
             except Exception:
                 return False
 
@@ -2844,7 +2884,7 @@ class GeminiSequences(ProviderAdapter):
                     # discover_capabilities enumerates) and name that failure.
                     try:
                         await self._e._page.locator(
-                            'gem-menu [role="menuitem"]:visible, mat-action-list button[role="menuitem"]:visible'
+                            '[role="menuitem"]:visible'
                         ).first.wait_for(state="visible", timeout=6000)
                     except Exception:
                         raise Exception("upload menu did not open")
@@ -2872,10 +2912,24 @@ class GeminiSequences(ProviderAdapter):
                 # The menu's own items say whether it opened at all, and a
                 # "Sign in to try tools" entry means the profile is signed out —
                 # the upload item never opens a chooser in that state.
-                logger.info("attach_file: attempt %d failed for %s: %s | menu items: %s",
+                logger.info("attach_file: menu path %d did not work for %s (falls back to direct input): %s | menu items: %s",
                             attempt + 1, path, str(e).splitlines()[0], await _menu_contents())
+                await self._e._page.keyboard.press("Escape")
                 if attempt == 0:
-                    await self._e._page.keyboard.press("Escape")
+                    # Feed the page's own hidden file input. Both live front-ends keep
+                    # one (accept image/*); on the variant whose menu opens no chooser
+                    # this is the only path. A new chip proves it worked.
+                    before = len(await self._get_attached_filenames())
+                    try:
+                        await self._e._page.locator(
+                            'input[type="file"][accept*="image"]').first.set_input_files(path)
+                        await self.dismiss_agreement_popups()
+                        await self._e.interruptible_sleep(2.5)
+                    except Exception as fe:
+                        logger.info("attach_file: direct input fallback failed: %s", fe)
+                    if len(await self._get_attached_filenames()) > before:
+                        logger.info("attach_file: uploaded via direct file input: %s", path)
+                        return
                     await self._e.interruptible_sleep(1.0)
                 else:
                     raise
@@ -2938,11 +2992,11 @@ class GeminiSequences(ProviderAdapter):
         # Snapshot src of the last image before monitoring (for new-image detection)
         last_seen_src = await self._e._page.evaluate('''() => {
             const resps = Array.from(document.querySelectorAll(
-                'model-response, structured-content-container.model-response-text, message-content'));
+                'section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content'));
             const top = resps.filter(el => !resps.some(p => p !== el && p.contains(el)));
             if (!top.length) return null;
             const img = top[top.length - 1].querySelector(
-                'single-image img, img.generated-image, .generated-image img, '
+                '[data-testid=image-media-container] img, single-image img, img.generated-image, .generated-image img, '
                 + '.image-container img, img[alt*="generated" i], img[src^="blob:"]');
             return img ? img.src : null;
         }''')
@@ -2976,6 +3030,7 @@ class GeminiSequences(ProviderAdapter):
                     return s.display !== "none" && s.visibility !== "hidden" && s.opacity !== "0";
                 };
                 const stopIcon =
+                    document.querySelector('button[aria-label="Stop response"]') ||
                     document.querySelector('mat-icon[data-mat-icon-name="stop"]') ||
                     document.querySelector('mat-icon[fonticon="stop"]') ||
                     document.querySelector('mat-icon[data-mat-icon-name="stop_circle"]') ||
@@ -3015,7 +3070,7 @@ class GeminiSequences(ProviderAdapter):
                         }
                     } else {
                         const allR = Array.from(document.querySelectorAll(
-                            "model-response, structured-content-container.model-response-text, message-content"));
+                            "section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content"));
                         const top = allR.filter(el => !allR.some(p => p !== el && p.contains(el)));
                         const last = top.length ? top[top.length - 1] : null;
                         if (last) {
@@ -3050,15 +3105,15 @@ class GeminiSequences(ProviderAdapter):
                 if (!sendReady) return { status: "loading", text: "" };
 
                 const allR = Array.from(document.querySelectorAll(
-                    "model-response, structured-content-container.model-response-text, message-content"));
+                    "section[data-test-id=model-response], model-response, structured-content-container.model-response-text, message-content"));
                 const top = allR.filter(el => !allR.some(p => p !== el && p.contains(el)));
                 if (!top.length) return { status: "reset", text: "",
                     inputEmpty: !(document.querySelector(".ql-editor") || {innerText:""}).innerText.trim(),
-                    attachmentCount: document.querySelectorAll("button[data-test-id=\\"cancel-button\\"], button[aria-label=\\"close attachment\\" i], button[aria-label=\\"remove attachment\\" i]").length };
+                    attachmentCount: document.querySelectorAll("button[data-test-id=\\"cancel-button\\"], button[aria-label=\\"close attachment\\" i], button[aria-label^=\\"remove \\" i]").length };
 
                 const last = top[top.length - 1];
                 const imgEl = last.querySelector(
-                    "single-image img, img.generated-image, .generated-image img, "
+                    "[data-testid=image-media-container] img, single-image img, img.generated-image, .generated-image img, "
                     + ".image-container img, img[alt*=\\"generated\\" i], img[src^=\\"blob:\\"]");
                 const hasImg = !!imgEl && imgEl.src && imgEl.src !== "about:blank" &&
                     (!args.last_seen_src || imgEl.src !== args.last_seen_src);
