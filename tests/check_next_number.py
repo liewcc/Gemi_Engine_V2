@@ -27,7 +27,7 @@ def _run():
         # stale config number self-heals and gaps are never reused.
         assert resolve_next_number(d, '', 2, 1, True) == 6
         assert resolve_next_number(d, '', 2, 4, True) == 6
-        assert resolve_next_number(d, '', 2, 9, True) == 9  # start wins when ahead
+        assert resolve_next_number(d, '', 2, 9, True) == 6  # folder wins over a start ahead
 
         # OFF uses start as given; a collision falls back to the same append.
         assert resolve_next_number(d, '', 2, 4, False) == 4

@@ -33,8 +33,9 @@ def resolve_next_number(save_dir, prefix, padding, start, track_last):
     Neither mode ever returns an occupied number, and neither ever drops an
     image into a gap left by a deleted file — new images always land after the
     highest number in the folder.
-      track_last=True  (Auto-track Last Number ON)  -> always append after the
-          highest existing number, so an out-of-date `start` self-heals.
+      track_last=True  (Auto-track Last Number ON)  -> always highest
+          existing number + 1, whether `start` is behind or ahead (an empty
+          folder falls back to `start`).
       track_last=False (OFF) -> `start` (the caller's config number) is used as
           given; only a collision forces the append-after-highest repair.
     """
@@ -54,7 +55,10 @@ def resolve_next_number(save_dir, prefix, padding, start, track_last):
     except Exception as scan_err:
         logger.debug(f"Error scanning save_dir: {scan_err}")
 
-    resolved = max(start, highest + 1)
+    if track_last and highest >= 0:
+        resolved = highest + 1  # the folder decides, even when start is ahead
+    else:
+        resolved = max(start, highest + 1)
     # A number can still be taken by a name the pattern does not cover
     # (different extension, stray file); step past those too.
     while os.path.exists(path_for(resolved)):
